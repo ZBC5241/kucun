@@ -1410,7 +1410,7 @@ function traceDetailHTML(d,sn,fallbackName){
   };
   let h=items([
     ['来源',d.sourceName],['单据编号',d.code],['业务类型',d.billTypeName],
-    ['单据日期',fmtTDate(d.billDate)],['审核时间',fmtTDate(d.auditTime)],
+    ['单据日期',d.billDate?fmtTDate(d.billDate):''],['审核时间',d.auditTime?fmtTDate(d.auditTime):''],
     ['仓库',d.warehouseName],['门店/组织',d.storeName||d.orgName],['经办人',d.operator],['备注',d.memo]
   ]);
   if(m.name||m.code||m.phone||m.level){
