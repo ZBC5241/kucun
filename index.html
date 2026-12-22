@@ -1371,7 +1371,7 @@ async function runSerialTrace(sn){
     while(true){
       let j;
       try{ const resp=await fetch(base,{mode:'cors'}); j=await resp.json(); }
-      catch(e){ resultArea.innerHTML='<div style="padding:24px 16px;text-align:center;color:#dc2626;font-size:13px;line-height:1.7;">网络错误：'+escHTML(String(e))+'<br><small style="color:#aaa">检查 Mac 是否开机、经理号是否登录用友</small></div>'; return; }
+      catch(e){ resultArea.innerHTML='<div style="padding:24px 16px;text-align:center;color:#dc2626;font-size:13px;line-height:1.7;">网络错误：'+escHTML(String(e))+'<br><small style="color:#aaa">查询通道暂时不可用，请稍后重试</small></div>'; return; }
       if(j&&j.pending){ waited+=pollMs/1000; resultArea.innerHTML='<div style="padding:24px 16px;text-align:center;color:#666;font-size:13px;">已等待 '+Math.round(waited)+' 秒，正在查询串码流转…</div>'; await _traceSleep(pollMs); continue; }
       if(!j||!j.ok){ resultArea.innerHTML='<div style="padding:24px 16px;text-align:center;color:#dc2626;font-size:13px;">查询失败：'+escHTML((j&&(j.msg||j.err))||'未知错误')+'</div>'; return; }
       if(!j.count){ resultArea.innerHTML='<div style="padding:28px 16px;text-align:center;color:#888;font-size:13px;line-height:1.7;">未查到该序列号的流转记录<br><small style="color:#aaa">请核对串码</small></div>'; return; }
@@ -1381,8 +1381,70 @@ async function runSerialTrace(sn){
     resultArea.innerHTML='<div style="padding:24px 16px;text-align:center;color:#dc2626;font-size:13px;">网络错误：'+escHTML(String(e))+'</div>';
   }
 }
+let traceRowsCache=[];
+function escT(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function numT(v){if(v==null||v==='')return'-';const n=Number(v);return isNaN(n)?escT(v):String(Number(n.toFixed(4)));}
+function fmtTDate(s){if(!s)return'-';return String(s).replace(' 00:00:00','');}
+function traceDetailHTML(d,sn){
+  const m=d.member||{};
+  const item=(k,v)=>'<div style="font-size:11px;color:#8e8e93;">'+k+'<div style="font-size:13px;color:#1d1d1f;font-weight:550;margin-top:2px;word-break:break-all;">'+escT(v||'-')+'</div></div>';
+  let h='<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 12px;">'
+    +item('来源',d.sourceName)+item('单据编号',d.code)+item('业务类型',d.billTypeName)
+    +item('单据日期',fmtTDate(d.billDate))+item('审核时间',fmtTDate(d.auditTime))
+    +item('仓库',d.warehouseName)+item('门店/组织',d.storeName||d.orgName)+item('经办人',d.operator)
+    +(d.memo?item('备注',d.memo):'')+'</div>';
+  if(m.name||m.code||m.phone||m.level){
+    h+='<div style="font-size:12px;font-weight:650;color:#8e8e93;margin:14px 0 7px;">会员信息（购物者）</div>'
+      +'<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 12px;">'
+      +item('会员姓名',m.name)+item('手机号',m.phone)+item('会员编码',m.code)+item('会员等级',m.level)+'</div>';
+  }
+  const prods=(d.products||[]).map(p=>{
+    const sns=Array.isArray(p.sns)?p.sns:(typeof p.sns==='string'&&p.sns.trim()?p.sns.split(/[,，;；\s]+/).filter(Boolean):[]);
+    return '<div style="border:1px solid #eef0f6;border-radius:12px;padding:10px 12px;margin-bottom:8px;background:#fafbff;">'
+      +'<div style="font-size:13px;font-weight:600;color:#1d1d1f;">'+escT(p.productName||p.skuName||'-')+'</div>'
+      +'<div style="font-size:12px;color:#8e8e93;margin-top:4px;">'+(p.productCode||p.skuCode?'编码：'+escT(p.productCode||p.skuCode)+'　':'')+'SKU：'+escT(p.skuCode||'-')+'</div>'
+      +'<div style="font-size:12px;color:#8e8e93;margin-top:4px;">数量 '+numT(p.qty)+'　单价 '+numT(p.price)+'　金额 '+numT(p.amount)+'</div>'
+      +(sns.length?'<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;">'+sns.map(s=>'<span style="font-family:ui-monospace,monospace;font-size:11px;padding:2px 7px;border-radius:8px;'+(String(s).toUpperCase()===String(sn).toUpperCase()?'background:#dbeafe;color:#2563eb;font-weight:600;':'background:#eef0f6;color:#8e8e93;')+'">'+escT(s)+'</span>').join('')+'</div>':'')
+      +'</div>';
+  }).join('');
+  return h+'<div style="font-size:12px;font-weight:650;color:#8e8e93;margin:14px 0 7px;display:flex;justify-content:space-between;"><span>商品明细</span><span>数量合计：'+numT(d.totalQty)+(d.totalAmount!=null?' · 金额 '+numT(d.totalAmount):'')+'</span></div>'+(prods||'<div style="font-size:13px;color:#8e8e93;">暂无商品明细</div>');
+}
+async function toggleTraceDetail(idx,card){
+  const box=document.getElementById('traceDetail-'+idx);
+  const r=traceRowsCache[idx];
+  if(!box||!r)return;
+  const hint=card.querySelector('.trace-open-hint'),arrow=card.querySelector('.trace-arrow');
+  if(card.dataset.open==='1'){
+    card.dataset.open='';box.style.display='none';
+    if(hint)hint.style.display='block';if(arrow)arrow.style.transform='rotate(0deg)';
+    return;
+  }
+  card.dataset.open='1';box.style.display='block';
+  if(hint)hint.style.display='none';if(arrow)arrow.style.transform='rotate(90deg)';
+  if(box.dataset.state==='loaded')return;
+  box.dataset.state='loading';
+  box.innerHTML='<div style="font-size:13px;color:#8e8e93;">正在加载单据详情…</div>';
+  const qs=new URLSearchParams({
+    source:r.billSource||'',code:r.doc||'',billId:r.billId||'',
+    billType:r.billType||'',billTypeName:r.billTypeName||'',csn:traceActiveSn||''
+  }).toString();
+  try{
+    const resp=await fetch('https://lijiacun-sn.serveousercontent.com/api/sn-bill-detail?'+qs,{mode:'cors'});
+    const j=await resp.json();
+    if(j&&j.ok&&j.data){box.dataset.state='loaded';box.innerHTML=traceDetailHTML(j.data,traceActiveSn||'');}
+    else{box.dataset.state='error';box.innerHTML='<div style="font-size:13px;color:#8e8e93;line-height:1.6;">'+escT((j&&j.err)||'暂无该单据详情')+((j&&/未查询到/.test(j.err||''))?'（后台暂无明细或未同步）':'')+'</div>';}
+  }catch(e){
+    box.dataset.state='error';box.innerHTML='<div style="color:#dc2626;font-size:13px;">加载失败：'+escT(String(e))+'</div>';
+  }
+}
+resultArea.addEventListener('click',e=>{
+  const card=e.target.closest('.trace-tl-card');
+  if(!card||e.target.closest('.trace-detail-box'))return;
+  toggleTraceDetail(Number(card.dataset.traceIdx),card);
+});
 function renderTraceTimeline(j,sn){
   const rows=j.rows||[];
+  traceRowsCache=rows;
   let html='<div style="padding:16px;max-width:720px;margin:0 auto;">';
   html+='<div style="font-size:15px;font-weight:650;color:#1d1d1f;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">';
   html+='<span>序列号 <span style="color:#2563eb;">'+escHTML(sn)+'</span> · 共 '+rows.length+' 条</span>';
@@ -1390,24 +1452,27 @@ function renderTraceTimeline(j,sn){
   html+='</div>';
   html+='<div style="position:relative;padding-left:28px;">';
   html+='<div style="position:absolute;left:8px;top:10px;bottom:24px;width:2px;background:#e5e5ea;border-radius:1px;"></div>';
-  for(const r of rows){
+  for(let i=0;i<rows.length;i++){
+    const r=rows[i];
     const c=traceColor(r.type||'');
     const returnTag=r.isReturn?'<span style="background:#fee2e2;color:#dc2626;font-size:11px;padding:2px 8px;border-radius:6px;font-weight:600;flex-shrink:0;">退货</span>':'';
     html+='<div style="position:relative;margin-bottom:14px;">'
       +'<span style="position:absolute;left:-24px;top:18px;width:12px;height:12px;border-radius:50%;background:'+c+';border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.12);"></span>'
-      +'<div style="background:#fff;border-radius:20px;padding:15px 17px;box-shadow:0 2px 12px rgba(0,0,0,.06);">'
+      +'<div class="trace-tl-card" data-trace-idx="'+i+'" style="background:#fff;border-radius:20px;padding:15px 17px;box-shadow:0 2px 12px rgba(0,0,0,.06);cursor:pointer;user-select:none;">'
       +'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">'
-      +'<div style="font-size:16px;font-weight:650;color:#1d1d1f;line-height:1.3;">'+escHTML(r.type||'其他')+'</div>'
+      +'<div style="font-size:16px;font-weight:650;color:#1d1d1f;line-height:1.3;display:flex;align-items:center;gap:6px;">'+escHTML(r.type||'其他')+'<span class="trace-arrow" style="font-size:17px;color:#2563eb;font-weight:400;transition:transform .2s;">›</span></div>'
       +returnTag
       +'</div>'
       +'<div style="font-size:13px;color:#8e8e93;margin-top:6px;">'+escHTML(fmtTraceDate(r.datetime||r.date))+'</div>'
       +'<div style="font-size:13px;color:#333;margin-top:8px;line-height:1.5;">'
-      +'<div><span style="color:#aaa;">单号：</span>'+escHTML(r.doc||'')+'</div>'
+      +'<div><span style="color:#aaa;">单号：</span><span style="color:#2563eb;border-bottom:1px dashed #93c5fd;">'+escHTML(r.doc||'')+'</span></div>'
       +'<div style="margin-top:2px;"><span style="color:#aaa;">仓库：</span>'+escHTML(r.wh||'')+'</div>'
       +(r.name?'<div style="margin-top:2px;"><span style="color:#aaa;">商品：</span><span style="color:#16a34a;">'+escHTML(r.name)+'</span></div>':'')
       +'</div>'
       +'<div style="font-size:12px;color:#8e8e93;margin-top:8px;font-family:ui-monospace,SFMono-Regular,monospace;">'+escHTML(r.sku||'')+'</div>'
       +'<div style="font-size:12px;color:#8e8e93;margin-top:2px;font-family:ui-monospace,SFMono-Regular,monospace;">'+escHTML(r.csn||'')+'</div>'
+      +'<div class="trace-open-hint" style="font-size:11px;color:#2563eb;margin-top:8px;">点击展开单据详情</div>'
+      +'<div class="trace-detail-box" id="traceDetail-'+i+'" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid #e5e5ea;cursor:auto;user-select:text;"></div>'
       +'</div></div>';
   }
   html+='</div>';
