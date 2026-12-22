@@ -1465,13 +1465,12 @@ function renderTraceTimeline(j,sn){
       +'</div>'
       +'<div style="font-size:13px;color:#8e8e93;margin-top:6px;">'+escHTML(fmtTraceDate(r.datetime||r.date))+'</div>'
       +'<div style="font-size:13px;color:#333;margin-top:8px;line-height:1.5;">'
-      +'<div><span style="color:#aaa;">单号：</span><span style="color:#2563eb;border-bottom:1px dashed #93c5fd;">'+escHTML(r.doc||'')+'</span></div>'
+      +'<div><span style="color:#aaa;">单号：</span><span style="color:#333;">'+escHTML(r.doc||'')+'</span></div>'
       +'<div style="margin-top:2px;"><span style="color:#aaa;">仓库：</span>'+escHTML(r.wh||'')+'</div>'
       +(r.name?'<div style="margin-top:2px;"><span style="color:#aaa;">商品：</span><span style="color:#16a34a;">'+escHTML(r.name)+'</span></div>':'')
       +'</div>'
       +'<div style="font-size:12px;color:#8e8e93;margin-top:8px;font-family:ui-monospace,SFMono-Regular,monospace;">'+escHTML(r.sku||'')+'</div>'
       +'<div style="font-size:12px;color:#8e8e93;margin-top:2px;font-family:ui-monospace,SFMono-Regular,monospace;">'+escHTML(r.csn||'')+'</div>'
-      +'<div class="trace-open-hint" style="font-size:11px;color:#2563eb;margin-top:8px;">点击展开单据详情</div>'
       +'<div class="trace-detail-box" id="traceDetail-'+i+'" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid #e5e5ea;cursor:auto;user-select:text;"></div>'
       +'</div></div>';
   }
