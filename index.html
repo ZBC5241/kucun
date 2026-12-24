@@ -1310,6 +1310,8 @@ function render(){
   if(q!==lastQuery){showDemo=false;lastQuery=q;}
   if(!q){resultArea.innerHTML=initialQueryHTML();return;}
   if(isSerialLike(q)){
+    /* 序列号追踪态：静默库存更新触发 render 时，不覆盖已出结果/正在轮询的界面（2026-12-24 修闪退） */
+    if(traceActiveSn===q && (traceBusy||resultArea.querySelector('.trace-tl-card')))return;
     if(traceActiveSn!==q){
       clearTimeout(serialDebounceTimer);
       serialDebounceTimer=setTimeout(()=>{
@@ -1333,6 +1335,7 @@ function render(){
 
 // ===== 序列号追踪分流（实验功能：独立于库存搜索，不改原逻辑）=====
 let traceActiveSn=null;
+let traceBusy=false;
 let serialDebounceTimer=null;
 const _traceSleep=ms=>new Promise(r=>setTimeout(r,ms));
 function isSerialLike(q){
@@ -1360,8 +1363,8 @@ function fmtTraceDate(d){
   return dt.getFullYear()+'-'+pad(dt.getMonth()+1)+'-'+pad(dt.getDate())+' '+pad(dt.getHours())+':'+pad(dt.getMinutes());
 }
 async function runSerialTrace(sn){
-  if(traceActiveSn===sn) return;
-  traceActiveSn=sn;
+  if(traceActiveSn===sn && !traceBusy && resultArea.querySelector('.trace-tl-card')) return;
+  traceActiveSn=sn; traceBusy=true;
   try{if(window.SB_AUDIT&&SB_AUDIT.act)SB_AUDIT.act('trace',sn)}catch(e){}
   resultArea.innerHTML='<div style="padding:28px 16px;text-align:center;color:#666;font-size:13px;line-height:1.8;">正在查询串码全生命周期…</div>';
   const base='https://lijiacun-sn.serveousercontent.com/api/sn-trace?sn='+encodeURIComponent(sn)+'&range=90';
@@ -1371,15 +1374,15 @@ async function runSerialTrace(sn){
     while(true){
       let j;
       try{ const resp=await fetch(base,{mode:'cors'}); j=await resp.json(); }
-      catch(e){ resultArea.innerHTML='<div style="padding:24px 16px;text-align:center;color:#dc2626;font-size:13px;line-height:1.7;">网络错误：'+escHTML(String(e))+'<br><small style="color:#aaa">查询通道暂时不可用，请稍后重试</small></div>'; return; }
+      catch(e){ traceActiveSn=null; resultArea.innerHTML='<div style="padding:24px 16px;text-align:center;color:#dc2626;font-size:13px;line-height:1.7;">网络错误：'+escHTML(String(e))+'<br><small style="color:#aaa">查询通道暂时不可用，请稍后重试</small></div>'; return; }
       if(j&&j.pending){ waited+=pollMs/1000; resultArea.innerHTML='<div style="padding:24px 16px;text-align:center;color:#666;font-size:13px;">已等待 '+Math.round(waited)+' 秒，正在查询串码流转…</div>'; await _traceSleep(pollMs); continue; }
-      if(!j||!j.ok){ resultArea.innerHTML='<div style="padding:24px 16px;text-align:center;color:#dc2626;font-size:13px;">查询失败：'+escHTML((j&&(j.msg||j.err))||'未知错误')+'</div>'; return; }
-      if(!j.count){ resultArea.innerHTML='<div style="padding:28px 16px;text-align:center;color:#888;font-size:13px;line-height:1.7;">未查到该序列号的流转记录<br><small style="color:#aaa">请核对串码</small></div>'; return; }
+      if(!j||!j.ok){ traceActiveSn=null; resultArea.innerHTML='<div style="padding:24px 16px;text-align:center;color:#dc2626;font-size:13px;">查询失败：'+escHTML((j&&(j.msg||j.err))||'未知错误')+'</div>'; return; }
+      if(!j.count){ traceActiveSn=null; resultArea.innerHTML='<div style="padding:28px 16px;text-align:center;color:#888;font-size:13px;line-height:1.7;">未查到该序列号的流转记录<br><small style="color:#aaa">请核对串码</small></div>'; return; }
       renderTraceTimeline(j,sn); return;
     }
   }catch(e){
-    resultArea.innerHTML='<div style="padding:24px 16px;text-align:center;color:#dc2626;font-size:13px;">网络错误：'+escHTML(String(e))+'</div>';
-  }
+    traceActiveSn=null; resultArea.innerHTML='<div style="padding:24px 16px;text-align:center;color:#dc2626;font-size:13px;">网络错误：'+escHTML(String(e))+'</div>';
+  }finally{traceBusy=false;}
 }
 let traceRowsCache=[];
 function escT(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -1397,14 +1400,30 @@ function traceDetailHTML(d,sn,fallbackName){
   const isMine=p=>{const s=traceSnList(p);return !s.length||s.some(x=>String(x).toUpperCase()===String(sn).toUpperCase());};
   const mine=hasAnySn?prods.filter(isMine):(prods.length?[prods[0]]:[]);
   const others=hasAnySn?prods.filter(p=>!isMine(p)):prods.slice(1);
+  /* 单台金额 = 该商品行金额 ÷ 该行数量（后台 amount 是整行总额，不是单台） */
+  const costLabel=/采购入库|入库/.test(d.billTypeName||'')?'单台成本':'单台金额';
+  const unitInfo=p=>{
+    const sns=traceSnList(p);
+    const qty=hasVal(p.qty)?Number(p.qty):(sns.length||0);
+    const amt=hasVal(p.amount)?Number(p.amount):null;
+    const unit=(amt!=null&&qty>0&&!isNaN(amt/qty))?Number((amt/qty).toFixed(4)):null;
+    return {qty,amt,unit,price:hasVal(p.price)?Number(p.price):null};
+  };
   const prodCard=(p,isCurrent)=>{
     const sns=traceSnList(p);
     const name=p.productName||p.skuName||(isCurrent?(fallbackName||''):'');
     const code=p.productCode||p.skuCode||'';
-    const meta=[code?'编码：'+escT(code):'',hasVal(p.qty)?'数量 '+numT(p.qty):'',money(p.amount)?'金额 '+money(p.amount):''].filter(Boolean).join('　');
+    const u=unitInfo(p);
+    const mainLine=(u.unit!=null)
+      ? (isCurrent?'本台 1 台　':'')+'<span style="color:#2563eb;font-weight:700;">'+costLabel+' '+money(u.unit)+'</span>'
+      : (u.amt!=null?money(u.amt):(u.price!=null?'单价(不含税) '+money(u.price):''));
+    const subLine=[code?'编码 '+escT(code):'',
+      (u.qty>1?'该行 '+numT(u.qty)+' 台'+(u.amt!=null?' · 行合计 '+money(u.amt):''):(u.qty===1?'数量 1 台':'')),
+      (u.unit!=null&&u.qty>1?'单台 = '+money(u.amt)+' ÷ '+numT(u.qty):'')].filter(Boolean).join('　');
     return '<div style="border:1px solid '+(isCurrent?'#bfdbfe':'#eef0f6')+';border-radius:12px;padding:10px 12px;margin-bottom:8px;background:'+(isCurrent?'#f0f7ff':'#fafbff')+';">'
       +(name?'<div style="font-size:13px;font-weight:600;color:#1d1d1f;">'+escT(name)+'</div>':'')
-      +(meta?'<div style="font-size:12px;color:#8e8e93;margin-top:4px;">'+meta+'</div>':'')
+      +'<div style="font-size:14px;color:#1d1d1f;font-weight:600;margin-top:4px;">'+mainLine+'</div>'
+      +(subLine?'<div style="font-size:11px;color:#8e8e93;margin-top:3px;">'+subLine+'</div>':'')
       +(sns.length?'<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;">'+sns.map(s=>'<span style="font-family:ui-monospace,monospace;font-size:11px;padding:2px 7px;border-radius:8px;'+(isCurrent&&String(s).toUpperCase()===String(sn).toUpperCase()?'background:#dbeafe;color:#2563eb;font-weight:600;':'background:#eef0f6;color:#8e8e93;')+'">'+escT(s)+'</span>').join('')+'</div>':'')
       +'</div>';
   };
@@ -1859,6 +1878,9 @@ window.LJC_AUTH={version:AUTH_VERSION,isSignedIn:signedIn,expiresInHours:24,user
       if(window.__queryAudit){window.__queryAudit.skuCatalog=skuCatalog;window.__queryAudit.scopedRows=scopedRows;window.__queryAudit.rowsByCode=rowsByCode;window.__queryAudit.QUERY_STORES=QUERY_STORES;window.__queryAudit.dataDiagnostics=window.LJC_DATA_DIAGNOSTICS;}
     }catch(e){}
     try{
+      /* 串码追踪态不重渲染：库存变动与串码单据无关，避免把已查出的结果冲掉（2026-12-24） */
+      const curQ=searchInput.value.trim();
+      if(traceActiveSn===curQ && (traceBusy||resultArea.querySelector('.trace-tl-card')))return true;
       const y=window.scrollY;
       if(typeof render==='function')render();
       requestAnimationFrame(()=>window.scrollTo(0,y));
