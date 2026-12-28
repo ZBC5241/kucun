@@ -21,11 +21,41 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 
-# 失败告警：桌面通知（最佳努力，不阻塞主流程）
+# 失败告警：桌面通知（最佳努力，不阻塞主流程）；只通知晨哥，店员页面不显示
 alert() {
   local msg="$1"
   echo "ALERT $(date '+%F %T'): $msg" >> "$LOG"
   osascript -e "display notification \"$msg\" with title \"价格刷新失败\"" 2>/dev/null || true
+}
+
+# 2026-12-28 晨哥拍板：本轮没拿到用友最新数据时，页面隐藏价格/直降/成本、不显示旧值也不显示红字，
+# 等下一轮成功自动恢复。后台 DATA_STALE_ALERT + 日志 + 桌面通知照常留痕，红线「绝不拿旧数据冒充」不变。
+hold_and_publish() {
+  "$PY" - "$KUCUN" "$KUCUNOS" <<'PYEOF' >> "$LOG" 2>&1
+import json, os, sys, datetime
+kucun, kucunos = sys.argv[1:3]
+for d in (kucun, kucunos):
+    p = os.path.join(d, 'promoData.js')
+    if not os.path.exists(p):
+        continue
+    s = open(p, encoding='utf-8').read()
+    base = s.split(';window.DATA_ALERT=')[0].split(';window.DATA_HOLD=')[0].rstrip(';') + ';'
+    base += 'window.DATA_HOLD=1;window.DATA_HOLD_AT=' + json.dumps(
+        datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')) + ';'
+    open(p, 'w', encoding='utf-8').write(base)
+    print('[HOLD] 已隐藏价格/直降/成本(不显示旧值、不显示红字):', p)
+PYEOF
+  for REPO in "$KUCUN" "$KUCUNOS"; do
+    cd "$REPO" || continue
+    git add promoData.js >> "$LOG" 2>&1
+    git commit -m "hold: 本轮拉取失败，隐藏价格层 $(date '+%F %T')" >> "$LOG" 2>&1 || true
+    git push origin main >> "$LOG" 2>&1 || true
+  done
+  local BUILD_OFFLINE="/Users/mac/.workbuddy/skills/kucun-price-promo-pipeline/scripts/build_offline_kucun.py"
+  if [ -f "$BUILD_OFFLINE" ]; then
+    "$PY" "$BUILD_OFFLINE" >> "$LOG" 2>&1
+    if [ $? -ne 0 ]; then echo "$(date '+%F %T') WARN 桌面交付物重出失败(不阻塞价格链路)" >> "$LOG"; fi
+  fi
 }
 
 echo "==================================================" >> "$LOG"
@@ -48,43 +78,19 @@ except Exception as e:
     print("9223 健康检查失败:", e); sys.exit(1)
 sys.exit(0)
 PYEOF
-if [ $? -ne 0 ]; then alert "9223 通道不可用，价格未刷新（详见 refresh_promo.log）"; exit 1; fi
+if [ $? -ne 0 ]; then
+  alert "9223 通道不可用，价格未刷新（页面已隐藏价格层，详见 refresh_promo.log）"
+  hold_and_publish
+  exit 1
+fi
 
 cd "$PIPE" || { echo "$(date) cd 失败" >> "$LOG"; alert "价格管线目录缺失"; exit 1; }
 "$PY" run_all.py >> "$LOG" 2>&1
 RC=$?
 if [ "$RC" -ne 0 ]; then
-  # 18号 2026-11-14 数据真实性红线：本轮没拉到最新数据，绝不能让页面"看起来像刚更新过"。
-  # 保留旧 promoData.js 的同时把可见告警写进页面并推送标红版，明确写清"当前是旧数据"。
-  alert "run_all 失败 RC=$RC，本轮未拿到用友最新数据；页面已标红旧数据时点"
-  "$PY" - "$KUCUN" "$KUCUNOS" <<'PYEOF' >> "$LOG" 2>&1
-import json, os, sys, datetime
-kucun, kucunos = sys.argv[1], sys.argv[2]
-ap = '/Users/mac/WorkBuddy/2026-09-11-21-21-56/price_promo_pipeline/data/DATA_STALE_ALERT.txt'
-msg = ''
-try:
-    if os.path.exists(ap):
-        msg = open(ap, encoding='utf-8').read().strip()
-except Exception:
-    pass
-if not msg:
-    msg = '本轮用友价格/促销拉取失败，当前显示的是上一轮旧数据，不是本轮最新数据。'
-msg += '（告警时刻 %s）' % datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-for d in (kucun, kucunos):
-    p = os.path.join(d, 'promoData.js')
-    if not os.path.exists(p):
-        continue
-    h = open(p, encoding='utf-8').read().split(';window.DATA_ALERT=')[0].rstrip(';') + ';'
-    h += 'window.DATA_ALERT=' + json.dumps(msg, ensure_ascii=False) + ';'
-    open(p, 'w', encoding='utf-8').write(h)
-    print('[ALERT] 已在', p, '写入旧数据可见告警')
-PYEOF
-  for REPO in "$KUCUN" "$KUCUNOS"; do
-    cd "$REPO" || continue
-    git add promoData.js >> "$LOG" 2>&1
-    git commit -m "alert: 本轮拉取失败，页面标红旧数据时点 $(date '+%F %T')" >> "$LOG" 2>&1 || true
-    git push origin main >> "$LOG" 2>&1 || true
-  done
+  # 18号 2026-12-28 晨哥拍板：失败不显示旧价、不显示红字，整块隐藏等下一轮成功再显示
+  alert "run_all 失败 RC=$RC，本轮未拿到用友最新数据；页面已隐藏价格/直降/成本"
+  hold_and_publish
   exit $RC
 fi
 
@@ -134,18 +140,18 @@ _meta = {
   'promoDetailFetchedAt': _mt('/Users/mac/WorkBuddy/2026-09-11-21-21-56/price_promo_pipeline/data/promo_details_raw.json'),
   'note': '以上为用友源数据文件落盘时刻(采集即落盘), 非页面构建时间'
 }
-# 抓取失败可见告警: 由 pull_promo.py 写, 页面会显式标红, 绝不拿旧缓存冒充新数据
+# 抓取失败兜底: 由 pull_promo.py 写告警文件; 页面隐藏价格/直降/成本, 不显示旧值/不显示红字
 _alert_path = '/Users/mac/WorkBuddy/2026-09-11-21-21-56/price_promo_pipeline/data/DATA_STALE_ALERT.txt'
 _alert = None
 if os.path.exists(_alert_path):
     try: _alert = open(_alert_path, encoding='utf-8').read().strip()
-    except Exception: _alert = '部分促销明细抓取失败, 当前显示的可能不是本轮用友真实数据'
+    except Exception: _alert = '部分促销明细抓取失败, 本轮不显示价格层'
 out = ('window.PRICE_DATA=' + json.dumps(slim, ensure_ascii=False, separators=(',', ':')) +
        ';window.PROMO_DATA=' + json.dumps(PM, ensure_ascii=False, separators=(',', ':')) +
        ';window.PRICE_META=' + json.dumps(_meta, ensure_ascii=False) +
-       (';window.DATA_ALERT=' + json.dumps(_alert, ensure_ascii=False) if _alert else '') + ';')
+       (';window.DATA_HOLD=1' if _alert else '') + ';')
 open(os.path.join(kucun, 'promoData.js'), 'w', encoding='utf-8').write(out)
-print('slim meta:', _meta, '| DATA_ALERT:', bool(_alert))
+print('slim meta:', _meta, '| DATA_HOLD:', bool(_alert))
 # kucunos 同源共用同一份(同款 SKU 编码)，两份各自独立存，避免跨仓库联网依赖
 # 注意：kucunos 写入失败不得阻塞 kucun 主链路（历史故障：兜底路径算错导致连续 4 次刷新全挂）
 kucunos = os.environ.get('KUCUNOS') or '/Users/mac/WorkBuddy/2026-08-31-14-14-00/kucunos'
@@ -157,6 +163,27 @@ print('slim OK: PRICE_DATA', len(slim), 'PROMO_DATA', len(PM))
 PYEOF
 RC2=$?
 if [ "$RC2" -ne 0 ]; then echo "$(date) 精简失败 RC=$RC2" >> "$LOG"; exit $RC2; fi
+
+# ---------- 发布前强制闸门（2026-12-26 晨哥定：直降漏一条就影响销售） ----------
+# 精简产物 → assert_cut_max.py 双向全量对账(用友原始明细含产品级码展开 ↔ 页面)，
+# 0 漏收 0 多收 0 过期 0 陈旧才准 push；FAIL 立即回滚本地文件、写后台 DATA_STALE_ALERT +
+# 页面 DATA_HOLD 隐藏价格层(不显示旧值/不显示红字)，绝不把残缺/漏收的一轮当最新上线。
+# PASS 则写跨轮 diff 留痕。
+GATE="/Users/mac/.workbuddy/skills/kucun-price-promo-pipeline/scripts/publish_gate.py"
+GATE_RUN="$PIPE/data/gate_run.log"
+cp "$KUCUN/promoData.js" /tmp/ljc_promo_gate_kucun.js
+cp "$KUCUNOS/promoData.js" /tmp/ljc_promo_gate_kucunos.js
+"$PY" "$GATE" "$KUCUN" "$KUCUNOS" "$PIPE" /tmp/ljc_promo_gate_kucun.js /tmp/ljc_promo_gate_kucunos.js > "$GATE_RUN" 2>&1
+GATE_RC=$?
+cat "$GATE_RUN" >> "$LOG"
+if [ "$GATE_RC" -ne 0 ]; then
+  alert "发布前对账闸门未通过，本轮未上线；页面已隐藏价格/直降/成本"
+  hold_and_publish
+  exit 1
+fi
+if grep -q "\[DIFF WARN\]" "$GATE_RUN"; then
+  alert "直降编码数较上轮骤降，请确认是否为用友活动正常下架（详见 refresh_promo.log）"
+fi
 
 # kucun 推送
 cd "$KUCUN" || exit 1
