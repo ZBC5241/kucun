@@ -31,6 +31,11 @@ alert() {
 # 2026-12-28 晨哥拍板：本轮没拿到用友最新数据时，页面隐藏价格/直降/成本、不显示旧值也不显示红字，
 # 等下一轮成功自动恢复。后台 DATA_STALE_ALERT + 日志 + 桌面通知照常留痕，红线「绝不拿旧数据冒充」不变。
 hold_and_publish() {
+  # 后台留痕（已有具体原因则不覆盖），供补跑判据与交付前闸门核对
+  local AP="$PIPE/data/DATA_STALE_ALERT.txt"
+  if [ ! -s "$AP" ]; then
+    printf '本轮价格/促销拉取失败，页面已隐藏价格/直降/成本，等下一轮或补跑恢复（%s）\n' "$(date '+%F %T')" > "$AP"
+  fi
   "$PY" - "$KUCUN" "$KUCUNOS" <<'PYEOF' >> "$LOG" 2>&1
 import json, os, sys, datetime
 kucun, kucunos = sys.argv[1:3]
