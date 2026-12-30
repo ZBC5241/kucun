@@ -227,4 +227,16 @@ if [ -f "$BUILD_OFFLINE" ]; then
 else
   echo "$(date '+%F %T') WARN 找不到 build_offline_kucun.py，桌面未重出" >> "$LOG"
 fi
+# 【18号 2026-12-30 新增】直降价格预警（晨哥定）：直降>1000 或 到手价跌破成本 → 推企微群
+# 只读本轮刚刷新的数据；PRICE_META 过旧或 DATA_HOLD 时自动跳过不推；失败只记日志，绝不阻塞价格主链路。
+PRICE_ALERT="$PIPE/price_alert.py"
+if [ -f "$PRICE_ALERT" ]; then
+  "$PY" "$PRICE_ALERT" >> "$LOG" 2>&1
+  RC4=$?
+  if [ "$RC4" -ne 0 ]; then
+    echo "$(date '+%F %T') WARN 价格预警检测/推送失败(不阻塞价格链路) RC=$RC4" >> "$LOG"
+  fi
+else
+  echo "$(date '+%F %T') WARN 找不到 price_alert.py，本轮价格预警未跑" >> "$LOG"
+fi
 echo "价格刷新结束 $(date '+%F %T')" >> "$LOG"
