@@ -94,7 +94,7 @@ cd "$PIPE" || { echo "$(date) cd 失败" >> "$LOG"; alert "价格管线目录缺
 RC=$?
 if [ "$RC" -ne 0 ]; then
   # 18号 2026-12-28 晨哥拍板：失败不显示旧价、不显示红字，整块隐藏等下一轮成功再显示
-  alert "run_all 失败 RC=$RC，本轮未拿到用友最新数据；页面已隐藏价格/直降/成本"
+  alert "run_all 失败 RC=${RC}，本轮未拿到用友最新数据；页面已隐藏价格/直降/成本"
   hold_and_publish
   exit $RC
 fi
@@ -220,7 +220,7 @@ if [ -f "$BUILD_OFFLINE" ]; then
   "$PY" "$BUILD_OFFLINE" >> "$LOG" 2>&1
   RC3=$?
   if [ "$RC3" -ne 0 ]; then
-    echo "$(date '+%F %T') WARN 桌面交付物重出失败(不阻塞价格链路) RC=$RC3，桌面仍是上一轮数据" >> "$LOG"
+    echo "$(date '+%F %T') WARN 桌面交付物重出失败(不阻塞价格链路) RC=${RC3}，桌面仍是上一轮数据" >> "$LOG"
   else
     echo "$(date '+%F %T') 桌面交付物已随本轮价格刷新重出" >> "$LOG"
   fi
