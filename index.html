@@ -1095,10 +1095,11 @@ function genericMatch(it,tokens){
       continue;
     }
     if(isColorToken(t)){ if(!colorMatchByToken(it,t))return false; continue; } // 颜色词：仅按颜色命中,不误伤名称/系列
-    if(!(idx.seriesFlat.includes(t)||idx.nameFlat.includes(t)||idx.codeFlat.includes(t)||idx.colorFlat.includes(t)))return false;}
+    /* 2026-12-30: 纯泛品类词(智慧屏/手机/耳机等)允许按用友品类命中，避免名称不带品类字的同品类商品漏掉 */
+    if(!(idx.seriesFlat.includes(t)||idx.nameFlat.includes(t)||idx.codeFlat.includes(t)||idx.colorFlat.includes(t)||(GENERIC_DEVICE_WORDS.has(t)&&(idx.catFlat||'').includes(t))))return false;}
   return true;
 }
-function buildIdx(it){return {seriesFlat:norm(it.series||''),nameFlat:norm(it.name||''),codeFlat:norm(it.code||''),colorFlat:norm(it.color||''),memKey:canonicalMemory(it),colorFamily:colorFamilyOf(it.color),colorBase:baseColorOf(it.color)};}
+function buildIdx(it){return {seriesFlat:norm(it.series||''),nameFlat:norm(it.name||''),codeFlat:norm(it.code||''),colorFlat:norm(it.color||''),catFlat:norm(it.cat||''),memKey:canonicalMemory(it),colorFamily:colorFamilyOf(it.color),colorBase:baseColorOf(it.color)};}
 
 // 查询索引：严格限定 17 店；同店同 SKU 同库存类型先聚合，避免重复门店/重复计数。
 // 封装为 __ljcBuildSearchIndex()：后台静默换数据时调用它重建，详见文件末尾「无感更新」模块。
@@ -1155,7 +1156,10 @@ function isDeviceQueryIntent(q,tokens){
   // FIX: 带内存/颜色限定的型号查询（如 Air 256 / Mate70 Air 12+256），即便型号词落在 GENERIC_DEVICE_WORDS 也按设备意图处理，否则会退回配件意图导致内存限定被 genericMatch 跳过
   const modelCandidates=tokens.filter(t=>!isMemoryQueryToken(t)&&!isLikelyColorToken(t)&&!/^@/.test(String(t)));
   if(qualifier && hasKnownDeviceIdentityCombo(modelCandidates))return true;
-  if(!ids.length)return DEVICE_FAMILY_RE.test(String(q||''));
+  // FIX(2026-12-30): 纯泛品类词(智慧屏/手机/耳机/手表/穿戴等)没有具体型号信号，
+  // 不能走 strictDeviceMatch——GENERIC_DEVICE_WORDS 会被跳过导致全库召回(搜「智慧屏」捞出1189个SKU、
+  // 音箱手机排最前，真正智慧屏被淹没)。降级到 genericMatch 按名称/系列/品类文本命中。
+  if(!ids.length)return tokens.every(t=>GENERIC_DEVICE_WORDS.has(norm(t)))?false:DEVICE_FAMILY_RE.test(String(q||''));
   // FIX(2026-09-26): 纯中文描述/主题词（如「太空探索」「探索」「太空」）不含任何型号/系列硬信号时，
   // 不应误判为设备查询意图。原逻辑里 hasKnownDeviceIdentityCombo 会因「某 SKU 名里包含该中文词」
   // 就判 true → 进入 strictDeviceMatch → 被「无型号代码且 SKU 自带 Pro/Max 等功能版本则剔除」规则误杀（sale 恒为 0）。
